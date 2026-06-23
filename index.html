@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Scan3D — 鏡頭掃描建模</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%230A0B0E'/%3E%3Crect x='28' y='28' width='44' height='44' rx='8' fill='none' stroke='%237C5CFF' stroke-width='5'/%3E%3Ccircle cx='50' cy='50' r='9' fill='%237C5CFF'/%3E%3C/svg%3E">
+
+<!-- ESM importmap: viewer agent's module imports these bare specifiers. -->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<style>
+  :root{
+    --bg:#0A0B0E; --surface:#14161C; --surface2:#1C1F28; --border:#262A35;
+    --text:#FFFFFF; --muted:#9AA1AD; --muted2:#5A606D;
+    --brand:#7C5CFF; --brand-dim:rgba(124,92,255,.16); --brand-bright:#9D85FF;
+    --ok:#2BD98A; --warn:#FFB020; --err:#FF5A5A;
+    --glass:rgba(12,13,17,.72);
+    --r:16px;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+  html,body{margin:0; padding:0; height:100%}
+  body{
+    background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
+    font-size:15px; line-height:1.4; -webkit-font-smoothing:antialiased; overflow:hidden;
+  }
+  button{font-family:inherit; cursor:pointer; border:none; background:none; color:inherit}
+  input{font-family:inherit}
+
+  #app{position:fixed; inset:0; max-width:520px; margin:0 auto; overflow:hidden; background:#000}
+
+  /* ---------- Screen system ---------- */
+  .screen{position:absolute; inset:0; display:none; flex-direction:column}
+  .screen.active{display:flex}
+
+  /* ======================================================= CAPTURE */
+  #screen-capture{background:#000}
+  #cam{position:absolute; inset:0; width:100%; height:100%; object-fit:cover; background:#000}
+  #overlay{position:absolute; inset:0; pointer-events:none; z-index:5}
+  #overlay button, #overlay input{pointer-events:auto}
+
+  /* ghost framing box */
+  .cap-ghost{position:absolute; inset:0; display:flex; align-items:center; justify-content:center}
+  .cap-ghost svg{position:absolute; width:78%; height:62%; opacity:.85}
+  .cap-ghost-corner{position:absolute; width:26px; height:26px; border:2.5px solid rgba(255,255,255,.9); border-radius:3px}
+  .cap-ghost-corner.tl{left:9%; top:17%; border-right:none; border-bottom:none}
+  .cap-ghost-corner.tr{right:9%; top:17%; border-left:none; border-bottom:none}
+  .cap-ghost-corner.bl{left:9%; bottom:21%; border-right:none; border-top:none}
+  .cap-ghost-corner.br{right:9%; bottom:21%; border-left:none; border-top:none}
+
+  /* angle hint */
+  .cap-hint{position:absolute; top:calc(env(safe-area-inset-top) + 18px); left:50%; transform:translateX(-50%);
+    background:var(--glass); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
+    border:1px solid var(--border); padding:9px 18px; border-radius:999px;
+    font-size:14px; font-weight:600; letter-spacing:.2px; white-space:nowrap; max-width:90%; text-align:center}
+
+  /* transient quality toast */
+  .cap-toast{position:absolute; top:calc(env(safe-area-inset-top) + 64px); left:50%; transform:translateX(-50%);
+    padding:9px 16px; border-radius:12px; font-size:13.5px; font-weight:600; max-width:86%; text-align:center;
+    background:rgba(20,22,28,.92); border:1px solid var(--border)}
+  .cap-toast[data-kind="warn"]{border-color:var(--warn); color:var(--warn)}
+  .cap-toast[data-kind="note"]{border-color:var(--muted2); color:var(--muted)}
+
+  .cap-flash{position:absolute; inset:0; background:#fff; opacity:0; pointer-events:none}
+  .cap-flash.on{animation:flash .32s ease-out}
+  @keyframes flash{0%{opacity:.85}100%{opacity:0}}
+
+  /* progress ring */
+  .cap-ring{position:absolute; top:calc(env(safe-area-inset-top) + 14px); right:16px; width:52px; height:52px}
+  .cap-ring svg{width:100%; height:100%}
+  .cap-ring circle[data-ring]{transition:stroke-dashoffset .45s cubic-bezier(.4,0,.2,1)}
+  .cap-ring-count{position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    font-size:16px; font-weight:700; font-variant-numeric:tabular-nums}
+
+  /* captured thumbnails strip */
+  .cap-thumbs{position:absolute; left:16px; bottom:188px; display:flex; gap:9px; max-width:82%; overflow-x:auto; padding:8px 2px 2px}
+  .cap-thumbs .thumb{position:relative; flex:none; width:42px; height:42px}
+  .cap-thumbs .thumb img{width:42px; height:42px; border-radius:8px; object-fit:cover; border:1.5px solid rgba(255,255,255,.5)}
+  .cap-thumbs .thumb-del{position:absolute; top:-7px; right:-7px; width:19px; height:19px; padding:0; border-radius:50%;
+    background:var(--err); color:#fff; font-size:13px; font-weight:700; line-height:1; border:1.5px solid #000;
+    display:flex; align-items:center; justify-content:center}
+  .cap-switch{position:absolute; left:26px; background:var(--glass); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
+    border:1px solid var(--border); color:#fff; width:52px; height:52px; border-radius:50%;
+    display:flex; align-items:center; justify-content:center}
+  .cap-switch:active{transform:scale(.92)}
+  .cap-switch svg{width:24px; height:24px}
+
+  .cap-prompt{position:absolute; left:16px; right:16px; bottom:140px}
+  .cap-prompt input{width:100%; background:var(--glass); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
+    border:1px solid var(--border); color:var(--text); border-radius:13px; padding:13px 15px; font-size:14px}
+  .cap-prompt input::placeholder{color:var(--muted2)}
+
+  .cap-controls{position:absolute; left:0; right:0; bottom:calc(env(safe-area-inset-bottom) + 30px);
+    display:flex; align-items:center; justify-content:center; gap:0}
+  .cap-shutter{width:74px; height:74px; border-radius:50%; background:transparent; border:4px solid #fff;
+    display:flex; align-items:center; justify-content:center; transition:transform .12s}
+  .cap-shutter span{width:58px; height:58px; border-radius:50%; background:#fff}
+  .cap-shutter:active{transform:scale(.92)}
+  .cap-shutter:disabled{opacity:.4}
+  .cap-done{position:absolute; right:24px; background:var(--brand); color:#fff; font-weight:700; font-size:15px;
+    padding:13px 18px; border-radius:14px; box-shadow:0 6px 20px rgba(124,92,255,.4)}
+  .cap-done:disabled{background:var(--surface2); color:var(--muted2); box-shadow:none}
+
+  .cap-working::after{content:"去背中…"; position:absolute; top:50%; left:50%;
+    transform:translate(-50%,-50%); background:var(--glass); border:1px solid var(--border);
+    padding:12px 20px; border-radius:12px; font-size:14px; font-weight:600;
+    backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px)}
+
+  /* permission-denied state */
+  .cap-denied{position:absolute; inset:0; display:none; flex-direction:column; align-items:center; justify-content:center;
+    text-align:center; padding:40px; gap:14px; z-index:8}
+  #screen-capture.denied .cap-denied{display:flex}
+  #screen-capture.denied #overlay{display:none}
+  .cap-denied svg{width:54px; height:54px; color:var(--muted)}
+  .cap-denied h3{margin:0; font-size:18px}
+  .cap-denied p{margin:0; color:var(--muted); font-size:14px; max-width:300px}
+  .cap-denied button{margin-top:8px; background:var(--brand); color:#fff; font-weight:700; padding:12px 22px; border-radius:12px}
+
+  /* ======================================================= GENERATING */
+  #screen-generating{background:radial-gradient(120% 80% at 50% 0%, #181225 0%, var(--bg) 60%);
+    align-items:center; justify-content:center; padding:32px; text-align:center}
+  .gen-orb{width:140px; height:140px; position:relative; margin-bottom:30px}
+  .gen-orb svg{width:100%; height:100%; animation:spin 2.4s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .gen-orb .pct{position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    font-size:26px; font-weight:700; font-variant-numeric:tabular-nums}
+  .gen-title{font-size:20px; font-weight:700; margin-bottom:8px}
+  .gen-phase{color:var(--muted); font-size:14.5px; min-height:20px}
+  .gen-elapsed{color:var(--muted2); font-size:13px; margin-top:6px; font-variant-numeric:tabular-nums}
+  .gen-error{display:none; margin-top:22px; padding:16px; border:1px solid var(--err); border-radius:14px;
+    background:rgba(255,90,90,.08); color:#FFB4B4; font-size:14px; line-height:1.6; max-width:340px}
+  #screen-generating.failed .gen-orb, #screen-generating.failed .gen-phase, #screen-generating.failed .gen-elapsed{display:none}
+  #screen-generating.failed .gen-error{display:block}
+  .gen-error button{display:block; margin:14px auto 0; background:var(--brand); color:#fff; font-weight:700; padding:11px 20px; border-radius:12px}
+
+  /* ======================================================= PREVIEW */
+  #screen-preview{background:radial-gradient(120% 70% at 50% 0%, #15131f 0%, var(--bg) 55%)}
+  .pv-stage{flex:1; position:relative; min-height:0}
+  #viewer{position:absolute; inset:0; width:100%; height:100%; display:block; touch-action:none}
+  .pv-back{position:absolute; top:calc(env(safe-area-inset-top) + 14px); left:14px; z-index:3;
+    background:var(--glass); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px);
+    border:1px solid var(--border); width:40px; height:40px; border-radius:12px; display:flex; align-items:center; justify-content:center}
+  .pv-share{position:absolute; top:calc(env(safe-area-inset-top) + 14px); right:14px; z-index:3;
+    background:var(--glass); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px);
+    border:1px solid var(--border); width:40px; height:40px; border-radius:12px; display:flex; align-items:center; justify-content:center}
+  .pv-actions{flex:none; background:var(--surface); border-top:1px solid var(--border);
+    padding:14px 16px calc(env(safe-area-inset-bottom) + 16px); display:flex; flex-direction:column; gap:12px}
+  .pv-size{display:flex; align-items:center; gap:10px; background:var(--surface2); border:1px solid var(--border);
+    border-radius:12px; padding:10px 14px}
+  .pv-size label{color:var(--muted); font-size:13.5px; font-weight:600; flex:none}
+  .pv-size input{flex:1; min-width:0; background:transparent; border:none; color:var(--text); font-size:16px;
+    font-weight:600; text-align:right; font-variant-numeric:tabular-nums; outline:none}
+  .pv-size span{color:var(--muted2); font-size:13px}
+  .pv-exports{display:flex; gap:8px}
+  .pv-exports button{flex:1; background:var(--surface2); border:1px solid var(--border); color:var(--text);
+    font-weight:700; font-size:14px; padding:13px 0; border-radius:12px}
+  .pv-exports button:active{background:var(--brand-dim); border-color:var(--brand)}
+  .pv-row{display:flex; gap:8px}
+  .pv-row button{flex:1; padding:13px 0; border-radius:12px; font-weight:700; font-size:14px}
+  .pv-rescan{background:var(--surface2); border:1px solid var(--border); color:var(--text)}
+  .pv-blender{background:var(--brand-dim); border:1px solid var(--brand); color:var(--brand-bright)}
+  .pv-toast{position:absolute; left:50%; bottom:50%; transform:translateX(-50%); z-index:4;
+    background:rgba(20,22,28,.95); border:1px solid var(--border); padding:10px 16px; border-radius:12px;
+    font-size:13.5px; font-weight:600; display:none}
+  .pv-toast.show{display:block}
+  .pv-toast.err{border-color:var(--err); color:#FFB4B4}
+  .pv-toast.ok{border-color:var(--ok); color:var(--ok)}
+
+  /* share sheet / QR */
+  .pv-sheet{position:absolute; inset:0; z-index:10; display:none; align-items:flex-end; background:rgba(0,0,0,.55)}
+  .pv-sheet.show{display:flex}
+  .pv-sheet-inner{width:100%; background:var(--surface); border-top-left-radius:22px; border-top-right-radius:22px;
+    border-top:1px solid var(--border); padding:22px 20px calc(env(safe-area-inset-bottom) + 24px); text-align:center}
+  .pv-sheet h4{margin:0 0 4px; font-size:17px}
+  .pv-sheet p{margin:0 0 18px; color:var(--muted); font-size:13.5px; word-break:break-all}
+  .pv-qr{width:200px; height:200px; margin:0 auto 18px; background:#fff; border-radius:14px; padding:10px; display:flex; align-items:center; justify-content:center}
+  .pv-qr img, .pv-qr canvas, .pv-qr svg{width:100%; height:100%}
+  .pv-sheet-close{background:var(--surface2); border:1px solid var(--border); color:var(--text); font-weight:700; padding:12px 28px; border-radius:12px}
+
+  /* ======================================================= GALLERY */
+  #screen-gallery{background:var(--bg)}
+  .gl-head{flex:none; padding:calc(env(safe-area-inset-top) + 20px) 18px 12px; display:flex; align-items:baseline; justify-content:space-between}
+  .gl-head h1{margin:0; font-size:24px; font-weight:800; letter-spacing:-.4px}
+  .gl-head span{color:var(--muted); font-size:13.5px}
+  .gl-grid{flex:1; overflow-y:auto; padding:6px 14px 110px; display:grid; grid-template-columns:1fr 1fr; gap:12px;
+    align-content:start}
+  .gl-card{background:var(--surface); border:1px solid var(--border); border-radius:16px; overflow:hidden}
+  .gl-card:active{border-color:var(--brand)}
+  .gl-thumb{aspect-ratio:1; width:100%; background:var(--surface2) center/cover no-repeat; display:flex; align-items:center; justify-content:center}
+  .gl-thumb svg{width:36px; height:36px; color:var(--muted2)}
+  .gl-meta{padding:10px 12px}
+  .gl-meta .nm{font-size:14px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .gl-meta .dt{color:var(--muted); font-size:12px; margin-top:2px}
+  .gl-empty{grid-column:1/-1; text-align:center; padding:70px 24px; color:var(--muted)}
+  .gl-empty h4{color:var(--text); font-size:17px; margin:0 0 8px}
+  .gl-empty p{margin:0 0 20px; font-size:14px}
+  .gl-empty button{background:var(--brand); color:#fff; font-weight:700; padding:13px 26px; border-radius:13px}
+
+  /* ---------- Bottom floating nav ---------- */
+  #nav{position:absolute; left:50%; transform:translateX(-50%); bottom:calc(env(safe-area-inset-bottom) + 18px);
+    z-index:40; display:flex; gap:6px; background:var(--glass); backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px);
+    border:1px solid var(--border); border-radius:999px; padding:6px}
+  #nav.hidden{display:none}
+  #nav button{display:flex; align-items:center; gap:7px; padding:10px 20px; border-radius:999px;
+    color:var(--muted); font-size:14px; font-weight:700}
+  #nav button.active{background:var(--brand); color:#fff}
+  #nav button svg{width:19px; height:19px}
+</style>
+</head>
+<body>
+<div id="app">
+
+  <!-- ============ CAPTURE ============ -->
+  <section id="screen-capture" class="screen">
+    <video id="cam" playsinline muted></video>
+    <div id="overlay"></div>
+    <div class="cap-denied">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 3l18 18M21 15V8a2 2 0 0 0-2-2h-3l-1.5-2h-5L8 4M5 6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h11" stroke-linecap="round"/><circle cx="12" cy="12" r="3"/></svg>
+      <h3>需要相機權限</h3>
+      <p>請在瀏覽器設定中允許使用相機，然後再試一次以掃描物品。</p>
+      <button data-retry-camera>重試</button>
+    </div>
+  </section>
+
+  <!-- ============ GENERATING ============ -->
+  <section id="screen-generating" class="screen">
+    <div class="gen-orb">
+      <svg viewBox="0 0 50 50"><circle cx="25" cy="25" r="21" fill="none" stroke="rgba(124,92,255,.18)" stroke-width="4"/>
+        <circle cx="25" cy="25" r="21" fill="none" stroke="var(--brand)" stroke-width="4" stroke-linecap="round"
+          stroke-dasharray="132" stroke-dashoffset="40"/></svg>
+      <div class="pct" data-gen-pct></div>
+    </div>
+    <div class="gen-title">正在建立模型</div>
+    <div class="gen-phase" data-gen-phase>上傳照片中…</div>
+    <div class="gen-elapsed" data-gen-elapsed></div>
+    <div class="gen-error">
+      <div data-gen-error>發生錯誤。</div>
+      <button data-gen-retry>回到掃描</button>
+    </div>
+  </section>
+
+  <!-- ============ PREVIEW ============ -->
+  <section id="screen-preview" class="screen">
+    <div class="pv-stage">
+      <button class="pv-back" data-pv-back aria-label="Back">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button class="pv-share" data-pv-share aria-label="Share">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="2.4"/><circle cx="6" cy="12" r="2.4"/><circle cx="18" cy="19" r="2.4"/><path d="M8 11l8-4.5M8 13l8 4.5" stroke-linecap="round"/></svg>
+      </button>
+      <canvas id="viewer"></canvas>
+      <div class="pv-toast" data-pv-toast></div>
+    </div>
+    <div class="pv-actions">
+      <div class="pv-size">
+        <label>實際尺寸</label>
+        <input type="number" data-pv-scale min="1" step="1" value="100" inputmode="numeric">
+        <span>mm</span>
+      </div>
+      <div class="pv-exports">
+        <button data-export="glb">GLB</button>
+        <button data-export="obj">OBJ</button>
+        <button data-export="stl">STL</button>
+      </div>
+      <div class="pv-row">
+        <button class="pv-rescan" data-pv-rescan>重新掃描 / 補拍角度</button>
+        <button class="pv-blender" data-pv-blender>匯入 Blender</button>
+      </div>
+    </div>
+
+    <div class="pv-sheet" data-pv-sheet>
+      <div class="pv-sheet-inner">
+        <h4>分享這個 App</h4>
+        <p data-pv-shareurl></p>
+        <div class="pv-qr" data-pv-qr></div>
+        <button class="pv-sheet-close" data-pv-sheet-close>完成</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ GALLERY ============ -->
+  <section id="screen-gallery" class="screen">
+    <div class="gl-head">
+      <h1>掃描</h1>
+      <span data-gl-count></span>
+    </div>
+    <div class="gl-grid" data-gl-grid></div>
+  </section>
+
+  <!-- ============ NAV ============ -->
+  <nav id="nav">
+    <button data-nav="scan" class="active">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" stroke-linecap="round"/><circle cx="12" cy="12" r="3.2"/></svg>
+      掃描
+    </button>
+    <button data-nav="gallery">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+      圖庫
+    </button>
+  </nav>
+</div>
+
+<script type="module">
+import { startCapture, stopCapture } from "./js/capture.js";
+import { runJob } from "./js/generate.js";
+
+// Viewer + gallery modules are owned by other agents and match the documented contract.
+// We import optionally so the shell still loads if a module is mid-development.
+let viewer = {}, gallery = {};
+try { viewer = await import("./js/viewer.js"); } catch (e) { console.warn("viewer.js not ready", e); }
+try { gallery = await import("./js/gallery.js"); } catch (e) { console.warn("gallery.js not ready", e); }
+
+// TEMP fallback — used only when the real module is absent. No-ops where harmless.
+const showModel    = viewer.showModel    || (async () => { console.warn("showModel stub"); });
+const exportModel  = viewer.exportModel  || (async () => { throw new Error("檢視器尚未載入 — 無法匯出。"); });
+const renderShareQR = viewer.renderShareQR || null; // optional hook
+const saveScan = gallery.saveScan || (async () => { console.warn("saveScan stub"); });
+const listScans = gallery.listScans || (async () => []);
+const getScan  = gallery.getScan  || (async () => null);
+
+const $  = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+const screens = {
+  capture:    $("#screen-capture"),
+  generating: $("#screen-generating"),
+  preview:    $("#screen-preview"),
+  gallery:    $("#screen-gallery"),
+};
+const nav = $("#nav");
+
+// Shared session state carried across screens.
+const state = {
+  images: [],     // Blob[] persisted across "add angles"
+  current: null,  // { uuid, glbBlob, prompt }
+};
+
+function show(name, { hideNav = false } = {}) {
+  Object.values(screens).forEach((s) => s.classList.remove("active"));
+  screens[name].classList.add("active");
+  nav.classList.toggle("hidden", hideNav);
+  $$("#nav button").forEach((b) =>
+    b.classList.toggle("active", (name === "gallery") === (b.dataset.nav === "gallery"))
+  );
+}
+
+// ---------------- Capture flow ----------------
+async function beginCapture({ keepImages = false } = {}) {
+  if (!keepImages) state.images = [];
+  show("capture", { hideNav: false });
+  screens.capture.classList.remove("denied");
+
+  try {
+    const { images, prompt } = await startCapture($("#cam"), $("#overlay"), state.images);
+    stopCapture();
+    state.images = images;
+    await startGenerate(images, prompt);
+  } catch (err) {
+    stopCapture();
+    if (err && err.code === "PERMISSION") {
+      screens.capture.classList.add("denied");
+    } else {
+      console.error("Capture aborted", err);
+    }
+  }
+}
+
+$("[data-retry-camera]").onclick = () => beginCapture({ keepImages: true });
+
+// ---------------- Generate flow ----------------
+async function startGenerate(images, prompt) {
+  const gen = screens.generating;
+  gen.classList.remove("failed");
+  show("generating", { hideNav: true });
+  setGenPhase("Uploading photos…", 0, 0);
+
+  try {
+    const { uuid, glbBlob } = await runJob(images, prompt, onProgress);
+    state.current = { uuid, glbBlob, prompt };
+    await openPreview({ uuid, glbBlob, photos: images, prompt, save: true });
+  } catch (err) {
+    $("[data-gen-error]").textContent = err.message || "Generation failed.";
+    gen.classList.add("failed");
+  }
+}
+
+function onProgress({ phase, statuses, elapsed }) {
+  const labels = {
+    submitting:  "上傳照片中…",
+    polling:     "重新連線中…",
+    generating:  "重建幾何模型中…",
+    downloading: "下載模型中…",
+    done:        "即將完成…",
+  };
+  // Coarse progress estimate from phase + reported statuses.
+  let pct = 0;
+  if (phase === "submitting") pct = 8;
+  else if (phase === "generating") {
+    const all = statuses || [];
+    const fin = all.filter((s) => /done|succeed|finish/i.test(s.status || s)).length;
+    pct = all.length ? 15 + Math.round((fin / all.length) * 70) : 45;
+  } else if (phase === "downloading") pct = 92;
+  else if (phase === "done") pct = 100;
+  setGenPhase(labels[phase] || "處理中…", pct, elapsed);
+}
+
+function setGenPhase(text, pct, elapsed) {
+  $("[data-gen-phase]").textContent = text;
+  $("[data-gen-pct]").textContent = pct ? pct + "%" : "";
+  $("[data-gen-elapsed]").textContent = elapsed ? `${Math.round(elapsed / 1000)}s` : "";
+}
+
+$("[data-gen-retry]").onclick = () => beginCapture({ keepImages: true });
+
+// ---------------- Preview ----------------
+async function openPreview({ uuid, glbBlob, photos, prompt, save }) {
+  state.current = { uuid, glbBlob, prompt };
+  show("preview", { hideNav: true });
+
+  const canvas = $("#viewer");
+  try {
+    await showModel(canvas, glbBlob);
+  } catch (e) {
+    console.error("showModel failed", e);
+    pvToast("無法顯示 3D 預覽。", "err");
+  }
+
+  if (save) {
+    const meta = { uuid, prompt: prompt || "", createdAt: Date.now(), name: prompt || `掃描 ${new Date().toLocaleDateString()}` };
+    try { await saveScan({ glbBlob, photos: photos || [], meta }); }
+    catch (e) { console.warn("saveScan failed", e); }
+  }
+}
+
+function pvToast(msg, kind = "") {
+  const t = $("[data-pv-toast]");
+  t.textContent = msg;
+  t.className = "pv-toast show " + kind;
+  setTimeout(() => { t.className = "pv-toast"; }, 2400);
+}
+
+function currentScaleMm() {
+  const v = parseFloat($("[data-pv-scale]").value);
+  return Number.isFinite(v) && v > 0 ? v : 100;
+}
+
+$$("[data-export]").forEach((btn) => {
+  btn.onclick = async () => {
+    try {
+      await exportModel(btn.dataset.export, currentScaleMm());
+    } catch (e) {
+      pvToast(e.message || "匯出失敗。", "err");
+    }
+  };
+});
+
+$("[data-pv-rescan]").onclick = () => beginCapture({ keepImages: true });
+$("[data-pv-back]").onclick = () => openGallery();
+
+// Blender import
+$("[data-pv-blender]").onclick = async () => {
+  const c = state.current;
+  if (!c) return;
+  if (!c.glbBlob) return;
+  pvToast("傳送到 Blender…");
+  try {
+    // Posts the GLB to a local relay (blender-relay.py) running on the user's
+    // own machine, which imports it into their Blender. Works from the hosted
+    // page because localhost is a trustworthy origin + the relay sets PNA/CORS.
+    const fd = new FormData();
+    fd.append("glb", c.glbBlob, "scan.glb");
+    const res = await fetch("http://127.0.0.1:9777/import", { method: "POST", body: fd });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error || data.status === "error")
+      throw new Error(data.error || data.message || `匯入失敗（HTTP ${res.status}）。`);
+    pvToast("已匯入 Blender", "ok");
+  } catch (e) {
+    pvToast("匯入失敗：請在本機執行 blender-relay.py 並開啟 Blender（Chrome 最穩）", "err");
+  }
+};
+
+// Share / QR
+$("[data-pv-share]").onclick = () => {
+  // No backend on the static host to serve a model by id, so share the app
+  // itself — scan a QR to open the scanner on another device.
+  const url = location.origin + location.pathname;
+  $("[data-pv-shareurl]").textContent = url;
+  const host = $("[data-pv-qr]");
+  host.innerHTML = "";
+  fallbackQR(host, url);
+  $("[data-pv-sheet]").classList.add("show");
+};
+$("[data-pv-sheet-close]").onclick = () => $("[data-pv-sheet]").classList.remove("show");
+
+// Fallback QR via a public render endpoint (used only if viewer.js exposes no renderShareQR).
+function fallbackQR(host, url) {
+  const img = new Image();
+  img.alt = "QR code";
+  img.src = "https://api.qrserver.com/v1/create-qr-code/?size=400x400&margin=0&data=" + encodeURIComponent(url);
+  img.onerror = () => { host.textContent = url; };
+  host.appendChild(img);
+}
+
+// ---------------- Gallery ----------------
+async function openGallery() {
+  show("gallery", { hideNav: false });
+  const grid = $("[data-gl-grid]");
+  grid.innerHTML = `<div class="gl-empty"><p>載入中…</p></div>`;
+  let scans = [];
+  try { scans = await listScans(); } catch (e) { console.warn("listScans failed", e); }
+
+  $("[data-gl-count]").textContent = scans.length ? `已儲存 ${scans.length} 個` : "";
+  if (!scans.length) {
+    grid.innerHTML = `
+      <div class="gl-empty">
+        <h4>還沒有掃描</h4>
+        <p>將相機對準物品，從幾個角度拍攝。</p>
+        <button data-gl-scan>開始掃描</button>
+      </div>`;
+    $("[data-gl-scan]").onclick = () => beginCapture();
+    return;
+  }
+
+  grid.innerHTML = "";
+  scans.forEach((s) => {
+    const id = s.id ?? s.uuid ?? s.meta?.uuid;
+    const name = s.meta?.name || s.name || "掃描";
+    const ts = s.meta?.createdAt || s.createdAt;
+    const dt = ts ? new Date(ts).toLocaleDateString() : "";
+    const thumbUrl = thumbFor(s);
+
+    const card = document.createElement("div");
+    card.className = "gl-card";
+    card.innerHTML = `
+      <div class="gl-thumb" ${thumbUrl ? `style="background-image:url('${thumbUrl}')"` : ""}>
+        ${thumbUrl ? "" : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M12 12l9-5M12 12v10M12 12L3 7"/></svg>`}
+      </div>
+      <div class="gl-meta"><div class="nm">${escapeHtml(name)}</div><div class="dt">${dt}</div></div>`;
+    card.onclick = () => openSavedScan(id);
+    grid.appendChild(card);
+  });
+}
+
+function thumbFor(s) {
+  const blob = s.thumbnail || s.thumb || s.photo || (Array.isArray(s.photos) ? s.photos[0] : null);
+  if (blob instanceof Blob) return URL.createObjectURL(blob);
+  if (typeof s.thumbUrl === "string") return s.thumbUrl;
+  return null;
+}
+
+async function openSavedScan(id) {
+  let scan;
+  try { scan = await getScan(id); } catch (e) { console.warn("getScan failed", e); }
+  if (!scan) return;
+  const glbBlob = scan.glbBlob || scan.glb;
+  await openPreview({
+    uuid: scan.meta?.uuid || scan.uuid || id,
+    glbBlob,
+    photos: scan.photos,
+    prompt: scan.meta?.prompt || scan.meta?.name,
+    save: false,
+  });
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// ---------------- Nav ----------------
+$$("#nav button").forEach((b) => {
+  b.onclick = () => {
+    if (b.dataset.nav === "scan") { stopCapture(); beginCapture(); }
+    else { stopCapture(); openGallery(); }
+  };
+});
+
+// ---------------- Boot ----------------
+beginCapture();
+</script>
+</body>
+</html>
